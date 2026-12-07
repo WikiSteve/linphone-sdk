@@ -77,8 +77,8 @@ NatPolicy::NatPolicy(const NatPolicy &other)
 	mUpnpEnabled = other.mUpnpEnabled;
 	mTurnConfigurationEndpoint = other.mTurnConfigurationEndpoint;
 	mTurnUdpEnabled = other.mTurnUdpEnabled;
-	mTurnTcpEnabled = false;
-	mTurnTlsEnabled = false;
+	mTurnTcpEnabled = other.mTurnTcpEnabled;
+	mTurnTlsEnabled = other.mTurnTlsEnabled;
 }
 
 NatPolicy::~NatPolicy() {
