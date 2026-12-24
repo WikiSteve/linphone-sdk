@@ -21,6 +21,7 @@
 #include "belle_sip_tester_utils.h"
 
 #include "http-server-utils.h"
+#include "liblinphone_tester++.h"
 #include "liblinphone_tester.h"
 #include "linphone/api/c-account-params.h"
 #include "linphone/api/c-account.h"
@@ -580,7 +581,16 @@ static void provisioning_with_http_bearer_expired_token_invalid_refresh_token() 
 	linphone_core_manager_destroy(lcm);
 }
 
-static void test_bearer_auth_refresh_token(void) {
+struct BearerAuthRefreshTokenParams {
+	bool refresh_token_set;
+	bool token_endpoint_uri_set;
+};
+
+static void test_bearer_auth_refresh_token_base(BearerAuthRefreshTokenParams const &params) {
+	bool refresh_token_set = params.refresh_token_set;
+	bool token_endpoint_uri_set = params.token_endpoint_uri_set;
+	bool automatic_refresh = refresh_token_set && token_endpoint_uri_set;
+
 	bellesip::HttpServer authorizationServer;
 	bellesip::AuthenticatedRegistrar registrar({"sip:bob@sip.example.com;access_token=abcdefgh1"}, "sip.example.com",
 	                                           "tcp");
@@ -623,26 +633,99 @@ static void test_bearer_auth_refresh_token(void) {
 
 	LinphoneAuthInfo *ai = linphone_factory_create_auth_info_3(
 	    linphone_factory_get(), linphone_address_get_username(identity), access_token, "sip.example.com");
-	linphone_auth_info_set_refresh_token(ai, refresh_token);
-	linphone_auth_info_set_token_endpoint_uri(ai, (authorizationServer.mRootUrl + "/oauth/token").c_str());
+	if (refresh_token_set) {
+		linphone_auth_info_set_refresh_token(ai, refresh_token);
+	} else {
+		// Do not automatically refresh the Bearer token.
+		linphone_auth_info_set_refresh_token(ai, nullptr);
+	}
+	char *token_endpoint_uri = nullptr;
+	if (token_endpoint_uri_set) {
+		token_endpoint_uri = ms_strdup((authorizationServer.mRootUrl + "/oauth/token").c_str());
+	}
+	linphone_auth_info_set_token_endpoint_uri(ai, token_endpoint_uri);
 	linphone_bearer_token_unref(access_token);
-	linphone_bearer_token_unref(refresh_token);
 	linphone_core_add_auth_info(lcm->lc, ai);
 	linphone_auth_info_unref(ai);
 	bctbx_message("Added AuthInfo.");
+
+	if (automatic_refresh) {
+		// A refresh token is set, therefore the SDK can request a new access token and the registration can ultimately
+		// be successfull.
+		BC_ASSERT_EQUAL(lcm->stat.number_of_authentication_info_requested, 0, int, "%i");
+	} else {
+		// No refresh token provided, hence the registration fails as the access token is expired.
+		BC_ASSERT_TRUE(wait_for(lcm->lc, NULL, &lcm->stat.number_of_LinphoneRegistrationFailed, 1));
+		// If the bearer token is not automatically refreshed, the SDK will notify the application that it has to
+		// provide a new access token
+		BC_ASSERT_TRUE(wait_for(lcm->lc, NULL, &lcm->stat.number_of_authentication_info_requested, 1));
+		access_token = linphone_factory_create_bearer_token(linphone_factory_get(), "abcdefgh1", time(NULL) + 2000);
+		ai = linphone_factory_create_auth_info_3(linphone_factory_get(), linphone_address_get_username(identity),
+		                                         access_token, "sip.example.com");
+		if (refresh_token_set) {
+			linphone_auth_info_set_refresh_token(ai, refresh_token);
+		} else {
+			// Do not automatically refresh the Bearer token.
+			linphone_auth_info_set_refresh_token(ai, nullptr);
+		}
+		linphone_auth_info_set_token_endpoint_uri(ai, token_endpoint_uri);
+		linphone_bearer_token_unref(access_token);
+		linphone_core_add_auth_info(lcm->lc, ai);
+		linphone_auth_info_unref(ai);
+	}
 	BC_ASSERT_TRUE(wait_for(lcm->lc, NULL, &lcm->stat.number_of_LinphoneRegistrationOk, 1));
-	BC_ASSERT_EQUAL(lcm->stat.number_of_authentication_info_requested, 0, int, "%i");
+
 	const bctbx_list_t *ai_list = linphone_core_get_auth_info_list(lcm->lc);
 	BC_ASSERT_EQUAL((int)bctbx_list_size(ai_list), 1, int, "%i");
 	if (ai_list) {
 		/* Make sure that the refresh token was updated*/
 		const LinphoneAuthInfo *updated_ai = (const LinphoneAuthInfo *)ai_list->data;
 		const LinphoneBearerToken *new_refresh_token = linphone_auth_info_get_refresh_token(updated_ai);
-		BC_ASSERT_STRING_EQUAL(linphone_bearer_token_get_token(new_refresh_token), "xyz2");
+		if (refresh_token_set) {
+			if (BC_ASSERT_PTR_NOT_NULL(new_refresh_token)) {
+				BC_ASSERT_STRING_EQUAL(linphone_bearer_token_get_token(new_refresh_token),
+				                       (automatic_refresh ? "xyz2" : "xyz"));
+			}
+		} else {
+			BC_ASSERT_PTR_NULL(new_refresh_token);
+		}
 	}
 
+	if (token_endpoint_uri_set) {
+		ms_free(token_endpoint_uri);
+	}
+
+	linphone_bearer_token_unref(refresh_token);
 	linphone_address_unref(identity);
 	linphone_core_manager_destroy(lcm);
+}
+
+static void test_bearer_auth_refresh_token(void) {
+	BearerAuthRefreshTokenParams params;
+	params.refresh_token_set = true;
+	params.token_endpoint_uri_set = true;
+	test_bearer_auth_refresh_token_base(params);
+}
+
+static void test_bearer_auth_no_refresh_token(void) {
+	BearerAuthRefreshTokenParams params;
+	params.refresh_token_set = false;
+	params.token_endpoint_uri_set = true;
+	test_bearer_auth_refresh_token_base(params);
+}
+
+static void test_bearer_auth_no_token_endpoint_uri(void) {
+	BearerAuthRefreshTokenParams params;
+	params.refresh_token_set = true;
+	params.token_endpoint_uri_set = false;
+	test_bearer_auth_refresh_token_base(params);
+}
+
+static void test_bearer_auth_no_token_endpoint_uri_no_refresh_token(void) {
+	BearerAuthRefreshTokenParams params;
+	params.refresh_token_set = false;
+	params.token_endpoint_uri_set = false;
+	test_bearer_auth_refresh_token_base(params);
 }
 
 static void test_bearer_auth_refresh_token_non_working() {
@@ -850,6 +933,97 @@ static void provisioning_with_http_bearer_then_register_with_digest(void) {
 static void provisioning_with_http_bearer_then_register_with_digest_with_username_in_auth_info(void) {
 	provisioning_with_http_bearer_then_register_with_digest_base(true);
 }
+
+static void test_subscribe_expired_access_token(void) {
+	bellesip::HttpServer authorizationServer;
+	bellesip::AuthenticatedRegistrar registrar({"sip:bob@sip.example.com;access_token=abcdefgh1"}, "sip.example.com",
+	                                           "tcp");
+	registrar.addAuthMode(BELLE_SIP_AUTH_MODE_HTTP_BEARER);
+
+	authorizationServer.Post("/oauth/token", [](BCTBX_UNUSED(const httplib::Request &req), httplib::Response &res) {
+		res.status = 200;
+		constexpr const char *body = R"(
+{
+  "access_token":"abcdefgh1",
+  "token_type":"Bearer",
+  "expires_in":3600,
+  "refresh_token":"xyz2",
+  "scope":"create"
+}
+						)";
+		res.set_content(body, "application/json");
+	});
+
+	LinphoneCoreManager *lcm = linphone_core_manager_new("empty_rc");
+	LinphoneAccountParams *account_params = linphone_core_create_account_params(lcm->lc);
+	LinphoneAddress *identity = linphone_factory_create_address(linphone_factory_get(), "sip:bob@sip.example.com");
+	LinphoneAddress *server_addr =
+	    linphone_factory_create_address(linphone_factory_get(), registrar.getAgent().getListeningUriAsString().c_str());
+	linphone_account_params_set_identity_address(account_params, identity);
+	linphone_account_params_set_server_address(account_params, server_addr);
+	linphone_account_params_enable_register(account_params, TRUE);
+	linphone_address_unref(server_addr);
+
+	LinphoneAccount *account = linphone_core_create_account(lcm->lc, account_params);
+	linphone_core_add_account(lcm->lc, account);
+	linphone_account_params_unref(account_params);
+
+	/* Create access token with short expiration */
+	LinphoneBearerToken *access_token =
+	    linphone_factory_create_bearer_token(linphone_factory_get(), "abcdefgh1", time(NULL) + 3);
+	LinphoneBearerToken *refresh_token =
+	    linphone_factory_create_bearer_token(linphone_factory_get(), "xyz", time(NULL) + 3600);
+
+	LinphoneAuthInfo *ai = linphone_factory_create_auth_info_3(
+	    linphone_factory_get(), linphone_address_get_username(identity), access_token, "sip.example.com");
+	linphone_auth_info_set_refresh_token(ai, refresh_token);
+	linphone_auth_info_set_token_endpoint_uri(ai, (authorizationServer.mRootUrl + "/oauth/token").c_str());
+	linphone_bearer_token_unref(access_token);
+	linphone_bearer_token_unref(refresh_token);
+	linphone_core_add_auth_info(lcm->lc, ai);
+	linphone_auth_info_unref(ai);
+	bctbx_message("Added AuthInfo.");
+	BC_ASSERT_TRUE(wait_for(lcm->lc, NULL, &lcm->stat.number_of_LinphoneRegistrationOk, 1));
+
+	/* Check if the access token has expired */
+	BC_ASSERT_TRUE(Linphone::Tester::CoreAssert({L_GET_CPP_PTR_FROM_C_OBJECT(lcm->lc)->getSharedFromThis()})
+	                   .waitUntil(std::chrono::seconds(5), [lcm, identity] {
+		                   const LinphoneAuthInfo *auth_info =
+		                       linphone_core_find_auth_info(lcm->lc, nullptr, linphone_address_get_username(identity),
+							                                linphone_address_get_domain(identity));
+		                   return auth_info && time(nullptr) >= linphone_bearer_token_get_expiration_time(
+		                                                            linphone_auth_info_get_access_token(auth_info));
+	                   }));
+	const auto stats = lcm->stat;
+	int nbOfRequests = registrar.numberOfRequests;
+	auto *event = linphone_core_create_subscribe_3(lcm->lc, identity, account, "dummy", 600);
+	linphone_event_send_subscribe(event, nullptr);
+	BC_ASSERT_TRUE(wait_for(lcm->lc, nullptr, &lcm->stat.number_of_LinphoneSubscriptionOutgoingProgress,
+	                        stats.number_of_LinphoneSubscriptionOutgoingProgress + 1));
+
+	/* Wait until the access Token is refresh */
+	BC_ASSERT_TRUE(
+	    Linphone::Tester::CoreAssert({L_GET_CPP_PTR_FROM_C_OBJECT(lcm->lc)->getSharedFromThis()}).wait([lcm, identity] {
+		    const LinphoneAuthInfo *auth_info = linphone_core_find_auth_info(
+		        lcm->lc, nullptr, linphone_address_get_username(identity), linphone_address_get_domain(identity));
+		    if (!auth_info) return false;
+		    const LinphoneBearerToken *refresh = linphone_auth_info_get_refresh_token(auth_info);
+		    return refresh && strcmp(linphone_bearer_token_get_token(refresh), "xyz2") == 0;
+	    }));
+	/* Before the fix in SalSubscribeOp::subscribeRefresherListenerCb(), AuthenticatedRegistrar::onRequest() was called
+	 * only one time. Now that we add the op to the pending auth, to retry the subscribe once the token is refreshed,
+	 * AuthenticatedRegistrar::onRequest() is called two times. */
+	BC_ASSERT_TRUE(wait_for(lcm->lc, nullptr, &registrar.numberOfRequests, nbOfRequests + 2));
+	BC_ASSERT_EQUAL(lcm->stat.number_of_authentication_info_requested, stats.number_of_authentication_info_requested,
+	                int, "%d");
+
+	linphone_event_terminate(event);
+	linphone_event_unref(event);
+
+	linphone_account_unref(account);
+	linphone_address_unref(identity);
+	linphone_core_manager_destroy(lcm);
+}
 static test_t bearer_auth_tests[] = {
     {"Bearer auth requested", test_bearer_auth},
     {"Bearer auth requested but failed", test_failed_bearer_auth},
@@ -858,17 +1032,23 @@ static test_t bearer_auth_tests[] = {
     {"Provisioning with http bearer auth requested on demand", provisioning_with_http_bearer_auth_requested_on_demand},
     {"Provisioning with http bearer auth but expired access token", provisioning_with_http_bearer_expired_token},
     {"Provisioning with http bearer auth but expired access token, client_secret required",
-     provisioning_with_http_bearer_expired_token_with_client_secret},
+	 provisioning_with_http_bearer_expired_token_with_client_secret},
     {"Provisioning with http bearer auth but expired access token and invalid refresh token",
-     provisioning_with_http_bearer_expired_token_invalid_refresh_token},
+	 provisioning_with_http_bearer_expired_token_invalid_refresh_token},
     {"Provisioning with http bearer auth requested aborted",
-     provisioning_with_http_bearer_auth_requested_on_demand_aborted},
+	 provisioning_with_http_bearer_auth_requested_on_demand_aborted},
     {"Bearer auth with refresh", test_bearer_auth_refresh_token},
+    {"Bearer auth with no refresh token", test_bearer_auth_no_refresh_token},
+    {"Bearer auth with no token endpoint uri", test_bearer_auth_no_token_endpoint_uri},
+    {"Bearer auth with neither token endpoint uri nor refresh token",
+	 test_bearer_auth_no_token_endpoint_uri_no_refresh_token},
     {"Bearer auth with refresh non working", test_bearer_auth_refresh_token_non_working},
     {"Provisioning with http bearer providing SIP account using digest auth",
-     provisioning_with_http_bearer_then_register_with_digest},
+	 provisioning_with_http_bearer_then_register_with_digest},
     {"Provisioning with http bearer providing SIP account using digest auth 2",
-     provisioning_with_http_bearer_then_register_with_digest_with_username_in_auth_info}};
+	 provisioning_with_http_bearer_then_register_with_digest_with_username_in_auth_info},
+    {"Subscribe with expired access token", test_subscribe_expired_access_token},
+};
 
 /*
  * TODO: future tests

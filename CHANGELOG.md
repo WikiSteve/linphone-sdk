@@ -22,13 +22,18 @@ From the 5.6 SDK release, all changes are tracked in this changelog. Changelogs 
 - New methods linphone_core_add_dns_srv_entry(), linphone_core_add_dns_a_entry() and linphone_core_add_dns_aaaa_entry() to assign custom
   DNS entry overrides. These are intended for testing or workaround DNS server issues.
 - Exponential retry backoff with jitter for REGISTER.
-- New linphone_conference_get_play_volume()/linphone_conference_get_record_volume() to obtain volumes for local participant.
+- New `linphone_conference_get_play_volume()`/`linphone_conference_get_record_volume()` to obtain volumes for local participant.
 - Support of permanent activities in the presence. This enables the ability for the presence server to store
   activities permanently, even if the PUBLISH expires.
+- `[chat]/conference_invite_new_devices`: Enable the conference server to send INVITE to new devices when they are registering.
+- `linphone_core_create_subscribe_3()` to create an outgoing subscription from a `LinphoneAccount` instead of a `LinphoneProxyConfig`
+- Handle multiple transports for TURN at the same time during ICE processing
+- Implement TURN server address failover: try TURN allocations on all TURN servers returned by the DNS query, sorted by the Happy Eyeball algorithm.
+- Add support for TURN IPv6 relayed address allocation
 
 ### Changed
+- MagicSearch: improve UTF-8 contact matching and alphabetical sorting with locale-independent case folding, accent/diacritic normalization (Latin-1 Supplement, Latin Extended-A, ligatures, NFD combining marks), and Cyrillic support (including `Ё`/`ё` to `е`).
 - Refactor ICE and STUN/TURN from C to C++
-- Handle multiple transports for TURN at the same time during ICE processing
 - iOS: network changes and the network type are now detected with Network.framework (nw_path_monitor) instead of the deprecated SCNetworkReachability API.
 - Upgrade of Opus source code to version 1.5.2 to activate OSCE (deep PLC and LACE/noLACE).
 - Update to MBedTls v3.6.7
@@ -44,6 +49,7 @@ From the 5.6 SDK release, all changes are tracked in this changelog. Changelogs 
 ### Fixed
 - mediastreamer2: detect the WAV format from the final filename suffix and reset the format on each open.
 - Fix external dependency builds when the source and build directories share a path prefix.
+- opus: download and extract the DNN model in the build directory instead of the source tree, with checked download status and bounded lock waits, so parallel or interrupted builds no longer corrupt the sources or block the cmake configure step indefinitely.
 - mediastreamer2: fix Baudot/TTY detection without initial carrier preamble, support 1.5 stop bits, and synchronize character framing on start bits (improves iPhone Software TTY interoperability).
 - Fix ICE getting stuck in progress if a re-INVITE is received during the connectivity checks.
 - Fix use-after-free crash in `linphone_chat_message_get_event_log()` / `linphone_event_log_get_type()` when the `EventLog` was not kept alive in `MainDb`'s cache.
@@ -55,7 +61,13 @@ From the 5.6 SDK release, all changes are tracked in this changelog. Changelogs 
 - Fixed refresher connection loss detection after a successful registration.
 - Compensate ticker offset on MSRtpRecv, typically when merging calls to a local conference.
 - Memory leak fixes.
+- mediastreamer2: fix the video encoder being reconfigured every 2 seconds (with VP8: encoder restart and key frame) when the camera delivers fewer frames than the configured fps, and staying below that fps once the camera recovers; bitrate updates no longer undo the adjustment and device rotations no longer lower the target fps.
+- Fix bug where authentication failed when receiving a call that has put the contact address in the "To" header, rather than the expected identity address. 
+- SUBSCRIBE challenged with 401/407 while the OAuth2 bearer access token was expired: the subscription was not retried after the token refresh. The access token is now refreshed with the refresh token and the SUBSCRIBE is sent again with the new token.
+- Android: the Bluetooth SCO stop requested by the AAudio sound card (or Oboe on AAudio) is deferred by 500 ms
 
+### Removed
+- `linphone_core_create_subscribe_2()`, replaced by `linphone_core_create_subscribe_3()`.
 
 
 ## [5.5.0] 2026-05-25

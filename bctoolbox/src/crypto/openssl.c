@@ -469,7 +469,7 @@ bctbx_list_t *bctbx_x509_certificate_get_subjects(const bctbx_x509_certificate_t
 			GENERAL_NAMES *pSubAltNames = X509_get_ext_d2i(certificate, NID_subject_alt_name, NULL, NULL);
 			int nSubAltNames = pSubAltNames == NULL ? 0 : sk_GENERAL_NAME_num(pSubAltNames);
 			for (int j = 0; j < nSubAltNames; j++) {
-				GENERAL_NAME *subAltName = sk_GENERAL_NAME_value(pSubAltNames, i);
+				GENERAL_NAME *subAltName = sk_GENERAL_NAME_value(pSubAltNames, j);
 				if (subAltName && (subAltName->type == GEN_DNS || subAltName->type == GEN_URI)) {
 					BIO *buffer = BIO_new(BIO_s_mem());
 					char *subject_alt_name_buf = bctbx_malloc0(subject_name_buf_len);
@@ -867,20 +867,6 @@ void bctbx_DestroyDHMContext(bctbx_DHMContext_t *context) {
 
 /*** SSL Client ***/
 
-static int bctbx_ssl_sendrecv_bctbx_err_to_ssl_err(int32_t ret_code) {
-	switch (ret_code) {
-		case BCTBX_ERROR_NET_WANT_READ:
-			return SSL_ERROR_WANT_READ;
-		case BCTBX_ERROR_NET_WANT_WRITE:
-			return SSL_ERROR_WANT_WRITE;
-		case BCTBX_ERROR_SSL_PEER_CLOSE_NOTIFY:
-			return SSL_ERROR_ZERO_RETURN;
-		case BCTBX_ERROR_NET_CONN_RESET:
-		default:
-			return (int)ret_code;
-	}
-}
-
 /** context **/
 struct bctbx_ssl_context_struct {
 	SSL *ssl;
@@ -895,6 +881,7 @@ struct bctbx_ssl_context_struct {
 	void *callback_sendrecv_data;          /**< data passed to send/recv callbacks */
 
 	STACK_OF(X509 *) peer_cert;
+	char *hostname;
 };
 
 bctbx_ssl_context_t *bctbx_ssl_context_new(void) {
@@ -904,6 +891,7 @@ bctbx_ssl_context_t *bctbx_ssl_context_new(void) {
 	ssl_ctx->callback_recv_function = NULL;
 	ssl_ctx->callback_sendrecv_data = NULL;
 	ssl_ctx->peer_cert = NULL;
+	ssl_ctx->hostname = NULL;
 	return ssl_ctx;
 }
 
@@ -917,6 +905,9 @@ void bctbx_ssl_context_free(bctbx_ssl_context_t *ssl_ctx) {
 		if (ssl_ctx->peer_cert != NULL) {
 			sk_X509_pop_free(ssl_ctx->peer_cert, X509_free);
 		}
+		if (ssl_ctx->hostname != NULL) {
+			bctbx_free(ssl_ctx->hostname);
+		}
 		bctbx_free(ssl_ctx);
 	}
 }
@@ -929,7 +920,11 @@ int32_t bctbx_ssl_session_reset(bctbx_ssl_context_t *ssl_ctx) {
 	SSL_CTX *ctx = SSL_get_SSL_CTX(ssl_ctx->ssl);
 	SSL_free(ssl_ctx->ssl);
 	ssl_ctx->ssl = SSL_new(ctx);
-	return ssl_ctx->ssl == NULL ? BCTBX_ERROR_INVALID_SSL_CONTEXT : 0;
+	if (ssl_ctx->ssl == NULL) {
+		return BCTBX_ERROR_INVALID_SSL_CONTEXT;
+	}
+	SSL_set_ex_data(ssl_ctx->ssl, OPENSSL_BCTBX_SSL_CTX_EX_DATA_IDX, ssl_ctx);
+	return 0;
 }
 
 #define CASE_OF_RET(x)                                                                                                 \
@@ -956,46 +951,46 @@ const char *ssl_error_to_string(int error) {
 	}
 }
 
-const char *bctbx_ssl_error_to_string(int error) {
-	switch (error) {
-		CASE_OF_RET(BCTBX_ERROR_NET_WANT_READ);
-		CASE_OF_RET(BCTBX_ERROR_NET_WANT_WRITE);
-		CASE_OF_RET(BCTBX_ERROR_NET_CONN_RESET);
-		CASE_OF_RET(BCTBX_ERROR_SSL_PEER_CLOSE_NOTIFY);
+static int32_t ssl_error_to_bctbx_error(int err) {
+	switch (err) {
+		case SSL_ERROR_NONE:
+			return 0;
+		case SSL_ERROR_ZERO_RETURN:
+			return BCTBX_ERROR_SSL_PEER_CLOSE_NOTIFY;
+		case SSL_ERROR_WANT_READ:
+			return BCTBX_ERROR_NET_WANT_READ;
+		case SSL_ERROR_WANT_WRITE:
+			return BCTBX_ERROR_NET_WANT_WRITE;
+		case SSL_ERROR_SSL:
+			return BCTBX_ERROR_FATAL_ALERT_MSG; // this might be for other reasons but keep it this way
+		case SSL_ERROR_SYSCALL:
 		default:
-			return "";
+			return BCTBX_ERROR_NET_CONN_RESET;
 	}
 }
 
 int32_t bctbx_ssl_write(bctbx_ssl_context_t *ssl_ctx, const unsigned char *buf, size_t buf_length) {
-	int ret = SSL_write(ssl_ctx->ssl, buf, buf_length);
-	int err = SSL_get_error(ssl_ctx->ssl, bctbx_ssl_sendrecv_bctbx_err_to_ssl_err(ret));
-	if (ret < 0) {
-		bctbx_warning("bctbx_ssl_write(%p, %p, %zu), ret: '%s', err:'%s'", ssl_ctx, buf, buf_length,
-		              bctbx_ssl_error_to_string(ret), ssl_error_to_string(err));
+	int ret = SSL_write(ssl_ctx->ssl, buf, (int)buf_length);
+	if (ret <= 0) {
+		int err = SSL_get_error(ssl_ctx->ssl, ret);
+		if (err != SSL_ERROR_WANT_WRITE && err != SSL_ERROR_WANT_READ) {
+			bctbx_warning("bctbx_ssl_write(%p, %p, %zu), ret: %d, err:'%s'", ssl_ctx, buf, buf_length, ret,
+			              ssl_error_to_string(err));
+		}
+		return ssl_error_to_bctbx_error(err);
 	}
 	return ret;
 }
 
 int32_t bctbx_ssl_read(bctbx_ssl_context_t *ssl_ctx, unsigned char *buf, size_t buf_length) {
-	int ret = SSL_read(ssl_ctx->ssl, buf, buf_length);
-	int err = SSL_get_error(ssl_ctx->ssl, bctbx_ssl_sendrecv_bctbx_err_to_ssl_err(ret));
-	if (ret < 0) {
-		bctbx_warning("bctbx_ssl_read(%p, %p, %zu), ret: '%s', err:'%s'", ssl_ctx, buf, buf_length,
-		              bctbx_ssl_error_to_string(ret), ssl_error_to_string(err));
-		switch (err) {
-			case SSL_ERROR_NONE:
-				return 0;
-			case SSL_ERROR_WANT_READ:
-				return BCTBX_ERROR_NET_WANT_READ;
-			case SSL_ERROR_WANT_WRITE:
-				return BCTBX_ERROR_NET_WANT_WRITE;
-			case SSL_ERROR_SSL:
-				return BCTBX_ERROR_FATAL_ALERT_MSG; // this might be for other reasons but keep it this way
-			case SSL_ERROR_SYSCALL:
-			default:
-				return BCTBX_ERROR_NET_CONN_RESET;
+	int ret = SSL_read(ssl_ctx->ssl, buf, (int)buf_length);
+	if (ret <= 0) {
+		int err = SSL_get_error(ssl_ctx->ssl, ret);
+		if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE && err != SSL_ERROR_ZERO_RETURN) {
+			bctbx_warning("bctbx_ssl_read(%p, %p, %zu), ret: %d, err:'%s'", ssl_ctx, buf, buf_length, ret,
+			              ssl_error_to_string(err));
 		}
+		return ssl_error_to_bctbx_error(err);
 	}
 	return ret;
 }
@@ -1109,7 +1104,7 @@ bctbx_ssl_set_hs_own_cert(bctbx_ssl_context_t *ssl_ctx, bctbx_x509_certificate_t
 	X509 *certificate = sk_X509_value((STACK_OF(X509) *)cert, 0);
 	return SSL_use_certificate(ssl_ctx->ssl, certificate) && SSL_use_PrivateKey(ssl_ctx->ssl, key->evp_pkey)
 	           ? 0
-	           : ERR_get_error();
+			   : ERR_get_error();
 }
 
 static int bctbx_ssl_send_callback(BIO *bio, const char *buffer, int buffer_length) {
@@ -1122,15 +1117,14 @@ static int bctbx_ssl_send_callback(BIO *bio, const char *buffer, int buffer_leng
 	switch (ret) {
 		case BCTBX_ERROR_NET_WANT_READ:
 			BIO_set_retry_read(bio);
-			break;
+			return -1;
 		case BCTBX_ERROR_NET_WANT_WRITE:
 			BIO_set_retry_write(bio);
-			break;
+			return -1;
 		default:
 			BIO_clear_retry_flags(bio);
+			return ret < 0 ? -1 : ret;
 	}
-
-	return ret;
 }
 
 static int bctbx_ssl_recv_callback(BIO *bio, char *buffer, int buffer_length) {
@@ -1142,15 +1136,14 @@ static int bctbx_ssl_recv_callback(BIO *bio, char *buffer, int buffer_length) {
 	switch (ret) {
 		case BCTBX_ERROR_NET_WANT_READ:
 			BIO_set_retry_read(bio);
-			break;
+			return -1;
 		case BCTBX_ERROR_NET_WANT_WRITE:
 			BIO_set_retry_write(bio);
-			break;
+			return -1;
 		default:
 			BIO_clear_retry_flags(bio);
+			return ret < 0 ? -1 : ret;
 	}
-
-	return ret;
 }
 
 static int create_bio(BIO *bio) {
@@ -1186,10 +1179,10 @@ void bctbx_ssl_set_io_callbacks(
     bctbx_ssl_context_t *ssl_ctx,
     void *callback_data,
     int (*callback_send_function)(void *, const unsigned char *, size_t), /* callbacks args are: callback data, data
-                                                                             buffer to be send, size of data buffer */
+	                                                                         buffer to be send, size of data buffer */
     int (*callback_recv_function)(void *,
-                                  unsigned char *,
-                                  size_t)) { /* args: callback data, data buffer to be read, size of data buffer */
+	                              unsigned char *,
+	                              size_t)) { /* args: callback data, data buffer to be read, size of data buffer */
 
 	if (ssl_ctx == NULL) {
 		return;
@@ -1255,6 +1248,13 @@ const char *bctbx_ssl_get_version(bctbx_ssl_context_t *ssl_ctx) {
 }
 
 int32_t bctbx_ssl_set_hostname(bctbx_ssl_context_t *ssl_ctx, const char *hostname) {
+	if (ssl_ctx->hostname != NULL) {
+		bctbx_free(ssl_ctx->hostname);
+		ssl_ctx->hostname = NULL;
+	}
+	if (hostname != NULL) {
+		ssl_ctx->hostname = bctbx_strdup(hostname);
+	}
 	X509_VERIFY_PARAM *param = SSL_get0_param(ssl_ctx->ssl);
 	if (X509_VERIFY_PARAM_set1_host(param, hostname, 0) == 0) {
 		return ERR_get_error();
@@ -1520,6 +1520,41 @@ int skip_certificate_verification(BCTBX_UNUSED(int preverify_ok), BCTBX_UNUSED(X
 	return 1;
 }
 
+static int openssl_verify_callback(int preverify_ok, X509_STORE_CTX *x509_ctx) {
+	if (preverify_ok) {
+		return 1;
+	}
+	int err = X509_STORE_CTX_get_error(x509_ctx);
+	int depth = X509_STORE_CTX_get_error_depth(x509_ctx);
+	if (depth == 0 && err == X509_V_ERR_HOSTNAME_MISMATCH) {
+		SSL *ssl = X509_STORE_CTX_get_ex_data(x509_ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
+		bctbx_ssl_context_t *ssl_ctx = ssl != NULL ? SSL_get_ex_data(ssl, OPENSSL_BCTBX_SSL_CTX_EX_DATA_IDX) : NULL;
+		X509 *cert = X509_STORE_CTX_get_current_cert(x509_ctx);
+		if (ssl_ctx != NULL && ssl_ctx->hostname != NULL && cert != NULL) {
+			size_t hostname_len = strlen(ssl_ctx->hostname);
+			GENERAL_NAMES *sans = X509_get_ext_d2i(cert, NID_subject_alt_name, NULL, NULL);
+			if (sans != NULL) {
+				int n_sans = sk_GENERAL_NAME_num(sans);
+				for (int j = 0; j < n_sans; j++) {
+					GENERAL_NAME *san = sk_GENERAL_NAME_value(sans, j);
+					if (san != NULL && san->type == GEN_URI && san->d.uniformResourceIdentifier != NULL) {
+						const unsigned char *uri = ASN1_STRING_get0_data(san->d.uniformResourceIdentifier);
+						int uri_len = ASN1_STRING_length(san->d.uniformResourceIdentifier);
+						if (uri != NULL && uri_len >= 0 && (size_t)uri_len == hostname_len &&
+						    memcmp(uri, ssl_ctx->hostname, hostname_len) == 0) {
+							GENERAL_NAMES_free(sans);
+							X509_STORE_CTX_set_error(x509_ctx, X509_V_OK);
+							return 1;
+						}
+					}
+				}
+				GENERAL_NAMES_free(sans);
+			}
+		}
+	}
+	return 0;
+}
+
 const char *authModeToString(int authmode) {
 	switch (authmode) {
 		CASE_OF_RET(BCTBX_SSL_VERIFY_NONE);
@@ -1539,24 +1574,33 @@ const char *sslVerifyModeToString(int mode) {
 			return "";
 	}
 }
+static void openssl_set_authmode(SSL_CTX *ctx, int mode) {
+	/* remap input arguments */
+	int openssl_mode = getSslVerifyMode(mode);
+	switch (mode) {
+		case BCTBX_SSL_VERIFY_OPTIONAL:
+			SSL_CTX_set_verify(ctx, openssl_mode, skip_certificate_verification);
+			break;
+		case BCTBX_SSL_VERIFY_NONE:
+			SSL_CTX_set_verify(ctx, openssl_mode, NULL);
+			break;
+		case BCTBX_SSL_VERIFY_REQUIRED:
+		default:
+			SSL_CTX_set_verify(ctx, openssl_mode, openssl_verify_callback);
+	}
+}
 
 int32_t bctbx_ssl_config_set_authmode(bctbx_ssl_config_t *ssl_config, int authmode) {
 	if (ssl_config == NULL) {
 		return BCTBX_ERROR_INVALID_SSL_CONFIG;
 	}
-	/* remap input arguments */
-	int mode = getSslVerifyMode(authmode);
-	if (mode < 0) {
-		return mode;
+	/* check input arguments */
+	if (getSslVerifyMode(authmode) < 0) {
+		return BCTBX_ERROR_INVALID_SSL_AUTHMODE;
 	}
 
-	ssl_config->ssl_verification_mode = mode;
-
-	if (authmode == BCTBX_SSL_VERIFY_OPTIONAL) {
-		SSL_CTX_set_verify(ssl_config->ssl_ctx, mode, skip_certificate_verification);
-	} else {
-		SSL_CTX_set_verify(ssl_config->ssl_ctx, mode, NULL);
-	}
+	ssl_config->ssl_verification_mode = authmode;
+	openssl_set_authmode(ssl_config->ssl_ctx, authmode);
 
 	return 0;
 }
@@ -1576,8 +1620,7 @@ int32_t bctbx_ssl_config_set_callback_verify(
 	}
 
 	// Cannot be  supported as is because of lack of support from openssl to pass data to the verification callback
-	SSL_CTX_set_verify(ssl_config->ssl_ctx, ssl_config->ssl_verification_mode, NULL);
-
+	openssl_set_authmode(ssl_config->ssl_ctx, ssl_config->ssl_verification_mode);
 	return 0;
 }
 
@@ -1648,7 +1691,7 @@ int32_t bctbx_ssl_config_set_own_cert(bctbx_ssl_config_t *ssl_config,
 	return SSL_CTX_use_certificate(ssl_config->ssl_ctx, certificate) &&
 	               SSL_CTX_use_PrivateKey(ssl_config->ssl_ctx, key->evp_pkey)
 	           ? 0
-	           : ERR_get_error();
+			   : ERR_get_error();
 }
 
 int32_t bctbx_ssl_config_set_groups(bctbx_ssl_config_t *ssl_config, const bctbx_list_t *groups) {
@@ -1850,7 +1893,7 @@ int32_t bctbx_aes_gcm_encrypt_and_tag(const uint8_t *key,
 	/* Influenced by https://wiki.openssl.org/index.php/EVP_Authenticated_Encryption_and_Decryption */
 	bctbx_aes_gcm_context_t *ctx =
 	    bctbx_aes_gcm_context_new(key, keyLength, authenticatedData, authenticatedDataLength, initializationVector,
-	                              initializationVectorLength, BCTBX_GCM_ENCRYPT);
+		                          initializationVectorLength, BCTBX_GCM_ENCRYPT);
 	if (ctx == NULL) return BCTBX_ERROR_INVALID_INPUT_DATA;
 
 	int ret = bctbx_aes_gcm_process_chunk(ctx, plainText, plainTextLength, output);
@@ -1877,7 +1920,7 @@ int32_t bctbx_aes_gcm_decrypt_and_auth(const uint8_t *key,
 
 	bctbx_aes_gcm_context_t *ctx =
 	    bctbx_aes_gcm_context_new(key, keyLength, authenticatedData, authenticatedDataLength, initializationVector,
-	                              initializationVectorLength, BCTBX_GCM_DECRYPT);
+		                          initializationVectorLength, BCTBX_GCM_DECRYPT);
 	if (ctx == NULL) {
 		return BCTBX_ERROR_INVALID_INPUT_DATA;
 	}

@@ -2768,6 +2768,17 @@ std::shared_ptr<Conference> Core::getCurrentLocalConference() const {
 	return conference;
 }
 
+void Core::enableConferenceInviteNewDevices(bool invite) {
+	LinphoneConfig *config = linphone_core_get_config(getCCore());
+	linphone_config_set_bool(config, "chat", "conference_invite_new_devices", invite);
+	lInfo() << "Set server conference to " << (invite ? "" : "not ") << "invite new devices";
+}
+
+bool Core::conferenceInviteNewDevicesEnabled() const {
+	return linphone_config_get_bool(linphone_core_get_config(getCCore()), "chat", "conference_invite_new_devices",
+	                                true);
+}
+
 void Core::removeConferencePendingCreation(const std::shared_ptr<Conference> &conference) {
 	mConferencesPendingCreation.remove(conference);
 }
@@ -3788,6 +3799,7 @@ bool Core::refreshTokens(const std::shared_ptr<AuthInfo> &ai) {
 	if (ai->getTokenEndpointUri().empty()) {
 		if (ai->getAuthorizationServer().empty()) {
 			lWarning() << "Core::refreshTokens(): no token endpoint uri and no authorization server uri set.";
+			linphone_core_notify_authentication_requested(getCCore(), ai->toC(), LinphoneAuthBearer);
 			return false;
 		}
 		ai->setTokenEndpointUri(ai->getAuthorizationServer() + "/token");
@@ -3796,6 +3808,7 @@ bool Core::refreshTokens(const std::shared_ptr<AuthInfo> &ai) {
 	}
 	if (ai->getRefreshToken() == nullptr) {
 		lWarning() << "Core::refreshTokens(): no refresh token is set.";
+		linphone_core_notify_authentication_requested(getCCore(), ai->toC(), LinphoneAuthBearer);
 		return false;
 	}
 	std::string form = "grant_type=refresh_token&refresh_token=" + ai->getRefreshToken()->getToken();
@@ -4225,6 +4238,20 @@ void Core::addDnsSrvEntry(const std::string &service,
 void Core::clearCustomDnsEntries() {
 	Sal *sal = getPrivate()->getSal();
 	if (sal) sal->clearCustomDnsEntries();
+}
+
+// ---------------------------------------------------------------------------
+// TURN
+// ---------------------------------------------------------------------------
+
+void Core::enableTurnIpv6Allocation(bool enable) {
+	linphone_config_set_bool(linphone_core_get_config(getCCore()), "net", "turn_ipv6_allocation_enabled",
+	                         enable ? TRUE : FALSE);
+}
+
+bool Core::turnIpv6AllocationEnabled() const {
+	return linphone_config_get_bool(linphone_core_get_config(getCCore()), "net", "turn_ipv6_allocation_enabled",
+	                                FALSE) != FALSE;
 }
 
 LINPHONE_END_NAMESPACE

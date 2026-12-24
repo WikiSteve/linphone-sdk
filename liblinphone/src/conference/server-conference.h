@@ -213,7 +213,7 @@ public:
 	                               ParticipantDevice::State state,
 	                               bool notify = true);
 	void updateParticipantDevicesSession(const std::list<std::shared_ptr<ParticipantDevice>> devices,
-	                                     bool freslyRegistered = false);
+	                                     bool freshlyRegistered = false);
 
 	static bool allDevicesLeft(const std::shared_ptr<Participant> &participant);
 
@@ -317,7 +317,8 @@ private:
 	                              const std::shared_ptr<Address> &remoteContactAddress,
 	                              bool incomingReceived) const;
 
-	// It returns a boolean stating whether the conference address has yet to be migrated to the pattern <focus>;conf-id=<random-string>
+	// It returns a boolean stating whether the conference address has yet to be migrated to the pattern
+	// <focus>;conf-id=<random-string>
 	bool canBeMigrated() const;
 
 	bool sessionParamsAllowThumbnails() const override;

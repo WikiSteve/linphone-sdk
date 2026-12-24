@@ -129,6 +129,12 @@ public:
 		return mServiceRoute;
 	}
 
+	// Address whose credentials answer a challenge, instead of the From of the challenged request.
+	void setAuthIdentityAddress(const SalAddress *value);
+	const SalAddress *getAuthIdentityAddress() const {
+		return mAuthIdentityAddress;
+	}
+
 	void setManualRefresherMode(bool value) {
 		mManualRefresher = value;
 	}
@@ -353,6 +359,10 @@ protected:
 	static void assignAddress(SalAddress **address, std::string &addressStr, const SalAddress *value);
 	static void addInitialRouteSet(belle_sip_request_t *request, const std::list<SalAddress *> &routeAddresses);
 
+	/* Strip from a Refer-To URI the header fields that must not be honored when forming a request from a URI
+	 * (RFC 3261 19.1.5). Logs a warning for each removed header. */
+	static void sanitizeReferToUri(belle_sip_uri_t *uri);
+
 	static belle_sip_header_reason_t *makeReasonHeader(const SalErrorInfo *info);
 
 	// SalOpBase
@@ -378,6 +388,7 @@ protected:
 	std::string mResponsePAI;
 	std::string mRealm;
 	SalAddress *mServiceRoute = nullptr; // As defined by rfc3608, might be a list
+	SalAddress *mAuthIdentityAddress = nullptr;
 	SalCustomHeader *mSentCustomHeaders = nullptr;
 	SalCustomHeader *mRecvCustomHeaders = nullptr;
 	std::string mEntityTag; // As defined by rfc3903 (I.E publih)

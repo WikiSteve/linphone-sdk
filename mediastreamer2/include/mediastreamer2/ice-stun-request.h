@@ -24,6 +24,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "ortp/rtpsession.h"
@@ -96,6 +97,9 @@ public:
 	[[nodiscard]] uint16_t getChannelNumber() const {
 		return mChannelNumber;
 	}
+	[[nodiscard]] ComponentId getComponentId() const {
+		return mComponentId;
+	}
 	[[nodiscard]] std::vector<RoundTripTime> getGatheringRoundTripTimes() const;
 	[[nodiscard]] const StunAddress &getPeerAddress() const {
 		return mPeerAddress;
@@ -115,21 +119,28 @@ public:
 	[[nodiscard]] bool isResponded() const {
 		return mResponded;
 	}
-	static std::shared_ptr<IceStunRequest> create(const std::shared_ptr<TurnContext> &turnContext,
+	static std::shared_ptr<IceStunRequest> create(ComponentId componentId,
+	                                              const std::shared_ptr<TurnContext> &turnContext,
 	                                              RtpTransport *rtpTransport,
 	                                              TurnTransport turnTransport,
+	                                              SockAddr serverSockAddr,
 	                                              const IceTransportAddress &transportAddress,
 	                                              StunMessage::Method stunMethod);
 
 private:
-	IceStunRequest(const std::shared_ptr<TurnContext> &turnContext,
+	IceStunRequest(ComponentId componentId,
+	               const std::shared_ptr<TurnContext> &turnContext,
 	               RtpTransport *rtpTransport,
 	               TurnTransport turnTransport,
+	               SockAddr serverSockAddr,
 	               const IceTransportAddress &transportAddress,
 	               StunMessage::Method stunMethod);
 
 	void addTransaction(const std::shared_ptr<Transaction> &transaction);
 	void fillStunMessageAuthenticationFromTurnContext(const std::shared_ptr<StunMessage> &msg) const;
+	[[nodiscard]] std::optional<uint32_t> getLifetime() const {
+		return mLifetime;
+	}
 	[[nodiscard]] size_t getNbTransactions() const {
 		return mTransactions.size();
 	}
@@ -137,6 +148,9 @@ private:
 		return mNextTransmissionTime;
 	}
 	[[nodiscard]] std::chrono::milliseconds getRto() const;
+	[[nodiscard]] const SockAddr &getServerSockAddr() const {
+		return mServerSockAddr;
+	}
 	[[nodiscard]] std::shared_ptr<Transaction> getTransaction(const StunTransactionId &transactionId) const;
 	[[nodiscard]] TurnTransport getTurnTransport() const {
 		return mTurnTransport;
@@ -148,27 +162,37 @@ private:
 	}
 	void restart();
 	[[nodiscard]] bool restartable() const;
-	[[nodiscard]] std::shared_ptr<Transaction> send(const SockAddr &server);
-	[[nodiscard]] std::shared_ptr<Transaction>
-	send(const SockAddr &server, const std::shared_ptr<StunMessage> &msg, const std::string &requestType) const;
-	[[nodiscard]] std::shared_ptr<Transaction> sendStunBindingRequest(const SockAddr &server) const;
-	[[nodiscard]] std::shared_ptr<Transaction> sendTurnAllocateRequest(const SockAddr &server);
-	[[nodiscard]] std::shared_ptr<Transaction> sendTurnChannelBindRequest(const SockAddr &server);
-	[[nodiscard]] std::shared_ptr<Transaction> sendTurnCreatePermissionRequest(const SockAddr &server);
-	[[nodiscard]] std::shared_ptr<Transaction> sendTurnRefreshRequest(const SockAddr &server);
+	[[nodiscard]] std::shared_ptr<Transaction> send();
+	[[nodiscard]] std::shared_ptr<Transaction> send(const std::shared_ptr<StunMessage> &msg,
+	                                                const std::string &requestType) const;
+	[[nodiscard]] std::shared_ptr<Transaction> sendStunBindingRequest() const;
+	[[nodiscard]] std::shared_ptr<Transaction> sendTurnAllocateRequest();
+	[[nodiscard]] std::shared_ptr<Transaction> sendTurnChannelBindRequest();
+	[[nodiscard]] std::shared_ptr<Transaction> sendTurnCreatePermissionRequest();
+	[[nodiscard]] std::shared_ptr<Transaction> sendTurnRefreshRequest();
 	void setChannelNumber(const uint16_t channelNumber) {
 		mChannelNumber = channelNumber;
 	}
 	void setGathering(const bool gathering) {
 		mGathering = gathering;
 	}
+	void setLifetime(const uint32_t lifetime) {
+		mLifetime = lifetime;
+	}
 	void setPeerAddress(const StunAddress &peerAddress) {
 		mPeerAddress = peerAddress;
+	}
+	void setRequestedAddressFamilies(const std::set<StunAddress::Family> &requestedAddressFamilies) {
+		mRequestedAddressFamilies = requestedAddressFamilies;
 	}
 	void setResponded(const bool responded) {
 		mResponded = responded;
 	}
+	void setTurnContext(const std::shared_ptr<TurnContext> &turnContext) {
+		mTurnContext = turnContext;
+	}
 
+	ComponentId mComponentId = ComponentId::Rtp;
 	RtpTransport *mRtpTransport = nullptr;
 	std::shared_ptr<TurnContext> mTurnContext;
 	struct addrinfo *mSourceAddrInfo = nullptr;
@@ -180,6 +204,11 @@ private:
 	TurnTransport mTurnTransport = TurnTransport::Udp;
 	bool mGathering = false;
 	bool mResponded = false;
+	// Lifetime used for deallocation request to a TURN server that is not used,
+	// in the case we tried and connected to several TURN servers.
+	std::optional<uint32_t> mLifetime = std::nullopt;
+	SockAddr mServerSockAddr;
+	std::set<StunAddress::Family> mRequestedAddressFamilies = {StunAddress::Family::IpV4};
 };
 
 } // namespace mediastreamer::nat

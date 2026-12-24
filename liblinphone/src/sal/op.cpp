@@ -60,6 +60,7 @@ SalOp::~SalOp() {
 	if (mFromAddress) sal_address_unref(mFromAddress);
 	if (mToAddress) sal_address_unref(mToAddress);
 	if (mDiversionAddress) sal_address_unref(mDiversionAddress);
+	if (mAuthIdentityAddress) sal_address_unref(mAuthIdentityAddress);
 	if (mRequestAddress) sal_address_unref(mRequestAddress);
 	if (mServiceRoute) sal_address_unref(mServiceRoute);
 	if (mOriginAddress) sal_address_unref(mOriginAddress);
@@ -413,7 +414,9 @@ void SalOp::processAuthentication() {
 	auto fromHeader = belle_sip_message_get_header_by_type(initialRequest, belle_sip_header_from_t);
 	auto fromUri = belle_sip_header_address_get_uri(BELLE_SIP_HEADER_ADDRESS(fromHeader));
 
-	if (strcasecmp(belle_sip_uri_get_host(fromUri), "anonymous.invalid") == 0) {
+	if (mAuthIdentityAddress) {
+		fromUri = belle_sip_header_address_get_uri(BELLE_SIP_HEADER_ADDRESS(mAuthIdentityAddress));
+	} else if (strcasecmp(belle_sip_uri_get_host(fromUri), "anonymous.invalid") == 0) {
 		// Prefer using the from from the SalOp
 		fromUri = belle_sip_header_address_get_uri(BELLE_SIP_HEADER_ADDRESS(getFromAddress()));
 	}
@@ -538,6 +541,33 @@ void SalOp::addInitialRouteSet(belle_sip_request_t *request, const list<SalAddre
 		auto uri = belle_sip_header_address_get_uri(BELLE_SIP_HEADER_ADDRESS(routeHeader));
 		belle_sip_uri_set_lr_param(uri, 1);
 		belle_sip_message_add_header(BELLE_SIP_MESSAGE(request), BELLE_SIP_HEADER(routeHeader));
+	}
+}
+
+void SalOp::sanitizeReferToUri(belle_sip_uri_t *uri) {
+	if (!uri) return;
+	/* RFC 3261 19.1.5: header fields carried in a Refer-To URI must not be honored when forming the request
+	 * for the referred call - strip the dangerous ones (case-insensitive). */
+	static const char *const forbiddenUriHeaders[] = {"From",      "Call-ID",         "CSeq",
+	                                                  "Via",       "Record-Route",    "Route",
+	                                                  "Accept",    "Accept-Encoding", "Accept-Language",
+	                                                  "Allow",     "Contact",         "Organization",
+	                                                  "Supported", "User-Agent",      nullptr};
+	std::vector<std::string> headersToRemove;
+	for (auto it = belle_sip_uri_get_header_names(uri); it != NULL; it = it->next) {
+		const char *name = static_cast<const char *>(it->data);
+		for (int i = 0; forbiddenUriHeaders[i] != nullptr; i++) {
+			if (strcasecmp(name, forbiddenUriHeaders[i]) == 0) {
+				headersToRemove.push_back(name);
+				break;
+			}
+		}
+	}
+	for (const auto &name : headersToRemove) {
+		lWarning() << "Removing URI header [" << name
+		           << "] from the Refer-To URI: such a header field must not be honored when forming a request from a "
+		              "URI (RFC 3261 19.1.5)";
+		belle_sip_uri_remove_header(uri, name.c_str());
 	}
 }
 
@@ -1154,6 +1184,11 @@ void SalOp::addMessageAccept(belle_sip_message_t *message) {
 void SalOp::setServiceRoute(const SalAddress *value) {
 	if (mServiceRoute) sal_address_unref(mServiceRoute);
 	mServiceRoute = value ? sal_address_clone(value) : nullptr;
+}
+
+void SalOp::setAuthIdentityAddress(const SalAddress *value) {
+	if (mAuthIdentityAddress) sal_address_unref(mAuthIdentityAddress);
+	mAuthIdentityAddress = value ? sal_address_clone(value) : nullptr;
 }
 
 unsigned int SalOp::getRemoteCSeq() {
