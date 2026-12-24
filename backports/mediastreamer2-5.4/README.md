@@ -11,3 +11,11 @@ The Linux build used release/5.4 checkouts of BCUnit `6ca58a7c`, bctoolbox `4f5e
 | Existing DTMF file recorder and player control | Unrun | Passes, 17 assertions |
 
 Android packaging and handset verification remain pending.
+
+## Full recorder series
+
+Apply both commits in order from the clean revision above.
+
+    git am /path/to/wav-final-suffix.patch /path/to/wav-safe-append.patch
+
+The second patch reserves header space, fixes RIFF lengths on finalization and validates existing files before append. A clean replay reproduced the tested source tree. All eight recorder cases and all 22 standalone Basic Audio tests passed with 346 assertions on Linux. Android packaging remains separate.
